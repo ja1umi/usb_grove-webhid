@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <title>MCP2221A I2C-Bridge Demonstration</title>
+    <style>
+        body { font-family: sans-serif; margin: 50px; }
+        button { padding: 10px 20px; font-size: 16px; margin-right: 10px; cursor: pointer; }
+        #message-area { margin-top: 20px; font-size: 18px; font-weight: bold; }
+    </style>
+</head>
+<body>
+
+    <h1>LM75B Readout</h1>
+
+    <button id="INIT">Initalize</button>
+    <button id="START">Start</button>
+    <button id="STOP">Stop</button>
+
+    <div id="message-area">Debug messages go here</div>
+
+    <script>
+        const MCP2221A_VID = 0x04D8;
+        const MCP2221A_PID = 0x00DD;
+        const USB2GROVE_HIGH = 1;
+        const USB2GROVE_LOW = 0;
+        const USB2GROVE_INPUT = 0;
+        const USB2GROVE_OUTPUT = 1;
+        const USB2GROVE_ADC = 2;
+        const USB2GROVE_DAC = 3;
+
+
+        const btni = document.getElementById('INIT');
+        const btns = document.getElementById('START');
+        const btnp = document.getElementById('STOP');
+        const messageArea = document.getElementById('message-area');
+        const adr = 0x48;   // LM75B's I2C address
+
+        let timerId = null; // タイマーのIDを保存する変数
+        let dev = null;
+
+        //
+        async function getTemperature() {
+            try {
+                //const data = await requestFrom(dev, adr, 2);
+                const data = await i2cReadBlock(dev, adr, 0, 2);
+                //messageArea.textContent = `data[0] = ${data[0]} \n`;
+                let tmp = (data[0] << 8 | data[1]) >> 5;
+                if (tmp > 1027) { tmp -= 2048; }
+                const temperature = tmp * 0.125;
+                messageArea.textContent = `Temperature = ${temperature.toFixed(3)} °C`;
+                //messageArea.textContent = `data[0] = ${data[0]}, data[1] = ${data[1]} \n`;
+            } catch (error) {
+                //messageArea.textContent = `Error in getTemperature: ${error.message}\n`;
+                alert(`Error in getTemperature: ${error.message}`);
+            }
+        }
+
+        //
+        window.addEventListener('DOMContentLoaded', async function(event) {
+            messageArea.textContent = 'Click INITialize button first';
+//            dev = await boardbegin();
+//            //messageArea.textContent = `In btni: ${dev.productName}\n`;
+//            pinMode4(dev, [1, 1, 0, 0]);
+        });
+//
+        //
+        btni.addEventListener('click', async function() {
+            //messageArea.textContent = 'Initializing...';
+            dev = await boardbegin();
+            messageArea.textContent = `Connected: ${dev.productName}`;
+            //messageArea.textContent = `In btni: ${dev.productName}\n`;
+            //pinMode4(dev, [0, 0, 2, 0]);
+        });
+
+        // btnsをクリックしたとき
+        btns.addEventListener('click', () => {
+            btns.disabled = true;
+            btnp.disabled = false;
+            timerId = setInterval(getTemperature, 1000);
+        });
+
+        // btnpをクリックしたとき
+        btnp.addEventListener('click', () => {
+            btns.disabled = false;
+            btnp.disabled = true;
+            clearInterval(timerId);
+        });
+
+        async function boardbegin() {
+            const devices = await navigator.hid.requestDevice({
+                filters: [{ vendorId: MCP2221A_VID, productId: MCP2221A_PID }]
+            });
+
+            if (devices.length === 0) {
+                //messageArea.textContent = `MCP2221A Not Found\n`;
+                alert('MCP2221A Not Found');
+                return null;
+            }
+
+            const device = devices[0];
+            await device.open();
+            //messageArea.textContent = `Connected: ${device.productName}\n`;
+            await pinMode4(device, 
+                [USB2GROVE_INPUT, USB2GROVE_INPUT, USB2GROVE_INPUT, USB2GROVE_INPUT]
+            );
+            return device;
+        }
+
+        async function pinMode4(device, modes) {
+            if (device === null) { return; }
+            const buffer = new Uint8Array(64);
+            buffer[0] = 0x60;
+            buffer[7] = 0x80;
+            for (let ic = 0; ic < 4; ic++) {
+                switch (modes[ic]) {
+                    case 0: //INPUT
+                        buffer[8 + ic] = 0b00001000;
+                        break;
+                    case 1: //OUTPUT
+                        buffer[8 + ic] = 0b00000000;
+                        break;
+                    case 2: //ADC
+                        buffer[8 + ic] = 0b00000010;
+                        break;
+                    case 3: //DAC
+                        buffer[8 + ic] = 0b00000011;
+                        break;
+                    default:
+                        buffer[8 + ic] = 0b00010000;
+                        break;
+                }
+            }
+            try {
+                const result = await sendCmdAndRecvResp(device, buffer);
+            } catch (error) {
+                //messageArea.textContent = `Error in pinMode4: ${error.message}\n`;
+                alert(`Error in pinMode4: ${error.message}`);
+            }            
+        }
+
+        async function digitalWrite(device, pin, value) {
+            if (device === null) { return; }
+            const buffer = new Uint8Array(64);
+            buffer[0] = 0x50;
+            buffer[2 + pin * 4 + 0] = 1;    //Change Value
+            buffer[2 + pin * 4 + 1] = value;
+            try {
+                const result = await sendCmdAndRecvResp(device, buffer);
+            } catch (error) {
+                //messageArea.textContent = `Error in digitalWrite: ${error.message}\n`;
+                alert(`Error in digitalWrite: ${error.message}`);
+            }            
+        }
+
+        async function digitalRead(device, pin) {
+            if (device === null) { return; }
+            const buffer = new Uint8Array(64);
+            buffer[0] = 0x51;
+            try {
+                const result = await sendCmdAndRecvResp(device, buffer);
+    			return result[2 + pin * 2];
+            } catch (error) {
+                //messageArea.textContent = `Error in digitalRead: ${error.message}\n`;
+                alert(`Error in digitalRead: ${error.message}`);
+            }            
+        }
+
+        async function i2cWriteByte(device, adr, val) {
+            if (device === null) { return; }
+            const rbuffer = new Uint8Array(1);
+            rbuffer[0] = val;
+            try {
+                await i2cWriteBlock(device, adr, rbuffer, 1);
+            } catch (error) {
+                //messageArea.textContent = `Error in i2cWriteByte: ${error.message}\n`;
+                alert(`Error in i2cWriteByte: ${error.message}`);
+            }
+        }
+
+        async function i2cWriteBlock(device, adr, val, size) {
+            if (device === null) { return; }
+            const buffer = new Uint8Array(64);
+            buffer[0] = 0x90;   //I2C Write Data
+            buffer[1] = size;   //書き込むデータのバイト数(下位バイト)
+            buffer[2] = 0;      //同(上位バイト)
+            buffer[3] = adr << 1;   //I2Cアドレス(8ビット仕様にするためシフト)
+            for (let ic = 0; ic < size; ic++) {
+                buffer[4 + ic] = val[ic];
+            }
+            try {
+                const result = await sendCmdAndRecvResp(device, buffer);
+            } catch (error) {
+                //messageArea.textContent = `Error in i2cWriteBlock: ${error.message}\n`;
+                alert(`Error in i2cWriteBlock: ${error.message}`);
+            }            
+        }
+
+		async function i2cReadBlock(device, adr, reg, size) {
+            let result = null;
+            //messageArea.textContent = `Entering i2cReadBlock() \n`;
+            if (device === null) { return null; }
+            if (size <=0) { return null; }
+            //messageArea.textContent = `dev is not null. i2cReadBlock() continues \n`;
+			await i2cWriteByte(device, adr, reg);
+            let buffer = new Uint8Array(64);
+            buffer[0] = 0x91;   //I2C Read Data
+            buffer[1] = size;   //読み込むデータのバイト数(下位バイト)
+            buffer[2] = 0;      //同(上位バイト)
+            buffer[3] = adr << 1;   //I2Cアドレス(8ビット仕様にするためシフト)
+            try {
+                result = await sendCmdAndRecvResp(device, buffer);
+                //messageArea.textContent = `result[0] = ${result[0].toString(16)}\n`;
+            } catch (error) {
+                //messageArea.textContent = `Error in i2cReadBlock/i2c read cmd: ${error.message}\n`;
+                alert(`Error in i2cReadBlock/i2c read cmd: ${error.message}`);
+            }            
+            buffer[0] = 0x40;   //I2C Get Data
+            //messageArea.textContent = `buffer[0] = ${buffer[0].toString(16)}\n`;
+            //messageArea.textContent = `getting data \n`;
+            try {
+                result = await sendCmdAndRecvResp(device, buffer);
+                //messageArea.textContent = `result[4] = ${result[4].toString(16)}\n`;
+            } catch (error) {
+                //messageArea.textContent = `Error in i2cReadBlock/i2c get data: ${error.message}\n`;
+                alert(`Error in i2cReadBlock/i2c get data: ${error.message}`);
+            }
+            const rbuffer = new Uint8Array(64);
+            //rbuffer[0] = result[0];
+            //messageArea.textContent = `result[0] = ${result[0].toString(16)}\n`;
+            //messageArea.textContent = `rbuffer[0] = ${rbuffer[0].toString(16)}\n`;
+            //messageArea.textContent = `preparing return-value(s) \n`;
+            for (let ic = 0; ic < size; ic++) {
+                rbuffer[ic] = result[ic + 4];
+            }
+            //messageArea.textContent = `rbuffer[0] = ${rbuffer[0].toString(16)}\n`;
+            return rbuffer;
+		}
+
+        async function requestFrom(device, adr, size) {
+            let result = null;
+            if (device === null) { return null; }
+            if (size <=0) { return null; }
+            const buffer = new Uint8Array(64);
+            buffer[0] = 0x91;   //I2C Read Data
+            buffer[1] = size;   //読み込むデータのバイト数(下位バイト)
+            buffer[2] = 0;      //同(上位バイト)
+            buffer[3] = adr << 1;   //I2Cアドレス(8ビット仕様にするためシフト)
+            try {
+                result = await sendCmdAndRecvResp(device, buffer);
+            } catch (error) {
+                //messageArea.textContent = `Error in requestFrom() i2c read cmd: ${error.message}\n`;
+                alert(`Error in requestFrom() i2c read cmd: ${error.message}`);
+            }            
+            buffer[0] = 0x40;   //I2C Get Data
+            try {
+                result = await sendCmdAndRecvResp(device, buffer);
+            } catch (error) {
+                //messageArea.textContent = `Error in requestFrom() i2c get data: ${error.message}\n`;
+                alert(`Error in requestFrom() i2c get data: ${error.message}`);
+            }
+            const rbuffer = new Uint8Array(64);
+            for (let ic = 0; ic < size; ic++) {
+                rbuffer[ic] = result[ic + 4];
+            }
+            return rbuffer;
+        }
+
+        function sendCmdAndRecvResp(device, cmd) {
+			//try {
+				return new Promise((resolve, reject) => {
+                    // error handler
+                    const onError = (event) => {
+                        cleanup();
+                        reject(new Error("Damn! It looks like there is something wrong with your HID device."));
+                    };
+                    const cleanup = () => {
+                        device.removeEventListener('inputreport', onInputReport);
+                        device.removeEventListener('error', onError);
+                    };
+					const onInputReport = (event) => {
+						//device.removeEventListener('inputreport', onInputReport);
+                        cleanup();
+						const rawData = new Uint8Array(event.data.buffer, 
+							event.data.byteOffset, event.data.byteLength);
+						resolve(rawData);
+					};
+					device.addEventListener('inputreport', onInputReport);
+                    device.addEventListener('error', onError);      // for safe
+                    // let Promise reject in case of sendReport() failure
+					device.sendReport(0, cmd).catch((error) => {
+                        cleanup();
+                        reject(error);
+                    });
+				});
+			//} catch (error) {
+            //    messageArea.textContent = `Error: Something go wrong\n`;
+            //    alert('Error: Something go wrong');
+			//}
+        }
+    </script>
+</body>
+</html>
